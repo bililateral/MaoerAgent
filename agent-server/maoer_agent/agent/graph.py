@@ -411,9 +411,11 @@ class AgentGraph:
             unmatched.remove(match)
         self.store.update(state['run_id'],text=self.failure_reply(state))
         raise ModelFailure('invalid_agent_response',details={'origin':'runtime',
-            'reason':'repeated_rejected_batch','previous':previous,
-            'current':[{'call_id':c['id'],'tool':c['name'],'arguments':c['arguments'],
-                        'result':by_id[c['id']]} for c in calls]})
+            'reason':'repeated_rejected_batch',
+            'previous':[{'call_id':r['call_id'],'tool':r['tool'],'code':r['result']['code']}
+                        for r in previous],
+            'current':[{'call_id':c['id'],'tool':c['name'],'code':by_id[c['id']]['code']}
+                       for c in calls]})
 
     async def model_node(self, state):
         if state['rounds'] >= MAX_MODEL_ROUNDS:
