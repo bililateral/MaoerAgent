@@ -1,5 +1,6 @@
-"""Endpoint-scoped source binding and DNS, without changing host networking."""
+"""Application-scoped source binding and DNS, without changing host networking."""
 import asyncio
+from ipaddress import ip_address
 import secrets
 import socket
 import struct
@@ -61,55 +62,58 @@ def resolve_ipv4(host, source, resolver, timeout):
     return addresses, min(min(lifetimes), 300)
 
 
-class ModelNetworkTransport(httpx.AsyncBaseTransport):
-    def __init__(self, endpoint, source, resolver):
-        self.endpoint = httpx.URL(endpoint)
+class DirectNetworkTransport(httpx.AsyncBaseTransport):
+    def __init__(self, source, resolver):
         self.source, self.resolver = source, resolver
-        self.default = httpx.AsyncHTTPTransport(trust_env=False)
         self.direct = httpx.AsyncHTTPTransport(local_address=source, trust_env=False)
-        self.addresses, self.expires = [], 0
+        self.cache = {}
 
     async def handle_async_request(self, request):
-        if (request.url.scheme, request.url.host, request.url.port, request.url.path) != (
-                self.endpoint.scheme, self.endpoint.host, self.endpoint.port, self.endpoint.path):
-            return await self.default.handle_async_request(request)
+        host = request.url.raw_host.decode('ascii')
         timeout = dict(request.extensions.get('timeout', {}))
         budget = timeout.get('connect')
         deadline = time.monotonic() + (15 if budget is None else budget)
-        if not self.addresses or time.monotonic() >= self.expires:
+        try:
+            literal = ip_address(host)
+        except ValueError:
+            literal = None
+        if literal is not None:
+            if literal.version != 4:
+                raise httpx.ConnectError('Direct IPv4 network cannot connect to an IPv6 literal', request=request)
+            addresses = [host]
+        else:
+            addresses, expires = self.cache.get(host, ([], 0))
+        if literal is None and (not addresses or time.monotonic() >= expires):
             try:
-                self.addresses, lifetime = await asyncio.to_thread(resolve_ipv4,
-                    self.endpoint.raw_host.decode('ascii'), self.source, self.resolver,
+                addresses, lifetime = await asyncio.to_thread(resolve_ipv4,
+                    host, self.source, self.resolver,
                     min(3, max(0.001, deadline - time.monotonic())))
-                self.expires = time.monotonic() + lifetime
+                self.cache[host] = (addresses, time.monotonic() + lifetime)
             except TimeoutError:
-                raise httpx.ConnectTimeout('Model DNS lookup timed out', request=request) from None
+                raise httpx.ConnectTimeout('Direct DNS lookup timed out', request=request) from None
             except (OSError, ValueError, IndexError, struct.error):
-                raise httpx.ConnectError('Model DNS lookup failed', request=request) from None
-        for index, address in enumerate(self.addresses):
+                raise httpx.ConnectError('Direct DNS lookup failed', request=request) from None
+        for index, address in enumerate(addresses):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise httpx.ConnectTimeout('Model connection timed out', request=request)
+                raise httpx.ConnectTimeout('Direct connection timed out', request=request)
             extensions = {**request.extensions,
                 'timeout': {**timeout, 'connect': remaining},
-                'sni_hostname': self.endpoint.raw_host.decode('ascii')}
+                'sni_hostname': host}
             routed = httpx.Request(request.method, request.url.copy_with(host=address),
                 headers=request.headers, stream=request.stream, extensions=extensions)
             try:
                 return await self.direct.handle_async_request(routed)
             except (httpx.ConnectError, httpx.ConnectTimeout):
-                if index == len(self.addresses) - 1:
-                    self.expires = 0
+                if index == len(addresses) - 1:
+                    self.cache.pop(host, None)
                     raise
 
     async def aclose(self):
-        try:
-            await self.direct.aclose()
-        finally:
-            await self.default.aclose()
+        await self.direct.aclose()
 
 
-def model_transport(settings):
-    if settings.model_source_ipv4:
-        return ModelNetworkTransport(settings.endpoint, settings.model_source_ipv4, settings.model_dns_ipv4)
+def network_transport(settings):
+    if settings.network_source_ipv4:
+        return DirectNetworkTransport(settings.network_source_ipv4, settings.network_dns_ipv4)
     return None
