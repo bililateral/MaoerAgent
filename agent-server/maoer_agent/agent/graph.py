@@ -159,7 +159,8 @@ class AgentGraph:
 
 
     def answer_input(self, state, available, final_only):
-        progress=self.get_run(state['run_id']).get('goal_progress',{})
+        run=self.get_run(state['run_id'])
+        progress=run.get('goal_progress',{})
         route=task_goals.answer_route(state.get('route',{}),progress)
         active_goals=[g for g in task_goals.goals(route) if task_goals.ready(g,progress)
                       and progress.get(g['id'],{}).get('status') not in task_goals.TERMINAL]
@@ -171,7 +172,7 @@ class AgentGraph:
                                  state['messages'])
         scoped_episode=episode if (introduction_ready(route,state['messages']) or
             route.get('page_lookup',{}).get('target_kind')=='evidence_quote') else None
-        sources=answer_sources(self.get_run(state['run_id']).get('sources', []),last_turn(state['messages']),
+        sources=answer_sources(run.get('sources', []),last_turn(state['messages']),
             web_delivery(route),(scoped_episode or {}).get('id',''))
         if route.get('page_lookup',{}).get('target_kind')=='evidence_quote':
             read_numbers={item['citation'] for r in receipt_evidence(last_turn(state['messages']))
@@ -187,11 +188,11 @@ class AgentGraph:
         return AnswerInput(state['messages'], state.get('memory', {}), state.get('summary', {}),
             state.get('summary_pending', 0), sources,
             {**route,'goal_progress':progress,'goal_view':task_goals.view(route,progress),
-             'resolved_episode':episode,'saved_replies':self.get_run(state['run_id']).get('reply_parts',{}),
+             'resolved_episode':episode,'saved_replies':run.get('reply_parts',{}),
              'business_context':state.get('business_context',{}),
              'execution_results':[r for r in receipt_evidence(last_turn(state['messages']))
                  if r['tool'] in TOOLS and TOOLS[r['tool']].changes_state
-                 and r['call_id'] not in self.get_run(state['run_id']).get('reported_controls',[])]}, available, final_only, self.settings.model,
+                 and r['call_id'] not in run.get('reported_controls',[])]}, available, final_only, self.settings.model,
             self.settings.context_budget_bytes, self.settings.agent_thinking, self.conversation_input(state))
 
     def scoped_tools(self,state,final_only):
