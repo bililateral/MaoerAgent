@@ -299,11 +299,12 @@ class AgentGraph:
     def failure_reply(self,state):
         return self.saved_reply(state,self.execution_reply(state))
 
-    def save_query_outcomes(self, state, progress):
+    def save_query_outcomes(self, state, outcomes):
+        if not outcomes:return
         # Terminal facts own their goal's text; independent replies stay intact.
         parts=dict(self.get_run(state['run_id']).get('reply_parts',{}))
         updated=dict(parts)
-        for outcome in task_goals.query_outcomes(state.get('route',{}),progress):
+        for outcome in outcomes:
             updated[outcome['goal_id']]=self.query_renderer({'kind':'query_outcome','outcome':outcome})
         if updated!=parts:self.store.update(state['run_id'],reply_parts=updated)
 
@@ -413,8 +414,9 @@ class AgentGraph:
                 progress=task_goals.reconcile(state.get('route',{}),closed,run.get('goal_bindings',{}),
                     state['messages'],run.get('control_blocked',False))
                 self.store.update(run_id,goal_progress=progress)
-        self.save_query_outcomes(state,progress)
-        closed_delivery=(bool(task_goals.query_outcomes(state.get('route',{}),progress))
+        outcomes=task_goals.query_outcomes(state.get('route',{}),progress)
+        self.save_query_outcomes(state,outcomes)
+        closed_delivery=(bool(outcomes)
                          and task_goals.complete(state.get('route',{}),progress))
         quote_pending=task_goals.quotation_pending(state.get('route',{}),progress)
         quote_selected=(quote_pending
