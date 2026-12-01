@@ -12,7 +12,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import set_config_context
 from maoer_agent.contracts.errors import ModelFailure
 from maoer_agent.core.errors import error_message
-from maoer_agent.tools.definitions import validated_calls
+from maoer_agent.tools.definitions import validated_calls, same_arguments
 from maoer_agent.memory.history import last_turn, remember
 from maoer_agent.memory.summary import MAX_BATCHES, SUMMARY_TIMEOUT, batch, build_summary, SummaryFormatError
 from maoer_agent.workflows.selection import episode_selection_question, selection_step, resolved_episode
@@ -388,6 +388,33 @@ class AgentGraph:
             'rounds':state['rounds']+1,'calls':[],'research_plan':[],'deferred_results':[],
             'continue_model':True,'final_only':False,'delivery_correction':boundary}
 
+    def check_rejected_batch(self, state, calls, results):
+        """A new call ID does not change a wholly refused, unexecuted decision."""
+        codes={'tool_not_allowed','control_not_requested'}
+        if not calls or len(results)!=len(calls):return
+        if any(r['result'].get('code') not in codes or r['result'].get('executed') is not False
+               for r in results):return
+        turn=last_turn(state['messages'])
+        start=next((i for i in range(len(turn)-1,-1,-1) if turn[i].get('tool_calls')),None)
+        if start is None:return
+        previous=receipt_evidence(turn[start:])
+        if len(previous)!=len(turn[start]['tool_calls']) or len(previous)!=len(calls):return
+        if any(r['result'].get('code') not in codes or r['result'].get('executed') is not False
+               for r in previous):return
+        by_id={r['call_id']:r['result'] for r in results}
+        unmatched=list(previous)
+        for call in calls:
+            match=next((r for r in unmatched if r['tool']==call['name']
+                and r['result']['code']==by_id[call['id']]['code']
+                and same_arguments(call['name'],r['arguments'],call['arguments'])),None)
+            if match is None:return
+            unmatched.remove(match)
+        self.store.update(state['run_id'],text=self.failure_reply(state))
+        raise ModelFailure('invalid_agent_response',details={'origin':'runtime',
+            'reason':'repeated_rejected_batch','previous':previous,
+            'current':[{'call_id':c['id'],'tool':c['name'],'arguments':c['arguments'],
+                        'result':by_id[c['id']]} for c in calls]})
+
     async def model_node(self, state):
         if state['rounds'] >= MAX_MODEL_ROUNDS:
             raise ModelFailure('tool_round_limit')
@@ -590,6 +617,7 @@ class AgentGraph:
             bindings=task_goals.bind(route,current.get('goal_progress',{}),current.get('goal_bindings',{}),executable+research_plan,state['messages'])
             self.store.update(run_id,goal_bindings=bindings)
         if not executable and not research_plan:
+            self.check_rejected_batch(state,calls,deferred)
             messages += [{'role': 'tool', 'tool_call_id': r['call_id'],
                           'content': json.dumps(r['result'], ensure_ascii=False)} for r in deferred]
         memory = remember(state.get('memory', {}), run_id, calls, deferred) if deferred else state.get('memory', {})
