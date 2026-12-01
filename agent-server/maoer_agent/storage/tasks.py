@@ -23,9 +23,9 @@ class Store:
     def put(self, run):
         run['version'] = run.get('version', 0) + 1
         # Keep creation order stable when an older task is retried or updated.
-        self.db.execute('INSERT INTO agent_runs VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',
-                        (run['id'], run['conversation_id'], json.dumps(run, ensure_ascii=False)))
-        self.db.commit()
+        with self.db:
+            self.db.execute('INSERT INTO agent_runs VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',
+                            (run['id'], run['conversation_id'], json.dumps(run, ensure_ascii=False)))
         return run
 
     def update(self, run_id, **fields):
@@ -36,30 +36,30 @@ class Store:
             'SELECT body FROM agent_runs WHERE conversation=? ORDER BY rowid', (conversation,))]
 
     def create_conversation(self, conversation):
-        self.db.execute('INSERT INTO agent_conversations(id) VALUES (?)', (conversation,))
-        self.db.commit()
+        with self.db:
+            self.db.execute('INSERT INTO agent_conversations(id) VALUES (?)', (conversation,))
 
     def conversation_status(self, conversation):
         row = self.db.execute('SELECT deleting FROM agent_conversations WHERE id=?', (conversation,)).fetchone()
         return None if row is None else ('deleting' if row[0] else 'active')
 
     def mark_deleting(self, conversation):
-        self.db.execute('UPDATE agent_conversations SET deleting=1 WHERE id=?', (conversation,))
-        self.db.commit()
+        with self.db:
+            self.db.execute('UPDATE agent_conversations SET deleting=1 WHERE id=?', (conversation,))
 
     def remove_conversation(self, conversation):
-        self.db.execute('DELETE FROM agent_runs WHERE conversation=?', (conversation,))
-        self.db.execute('DELETE FROM agent_summaries WHERE conversation=?', (conversation,))
-        self.db.execute('DELETE FROM agent_conversations WHERE id=?', (conversation,))
-        self.db.commit()
+        with self.db:
+            self.db.execute('DELETE FROM agent_runs WHERE conversation=?', (conversation,))
+            self.db.execute('DELETE FROM agent_summaries WHERE conversation=?', (conversation,))
+            self.db.execute('DELETE FROM agent_conversations WHERE id=?', (conversation,))
 
     def summary(self, conversation):
         row = self.db.execute('SELECT body FROM agent_summaries WHERE conversation=?', (conversation,)).fetchone()
         return json.loads(row[0]) if row else {'data': {}, 'covered': []}
 
     def save_summary(self, conversation, value):
-        self.db.execute('INSERT OR REPLACE INTO agent_summaries VALUES (?,?)', (conversation, json.dumps(value, ensure_ascii=False)))
-        self.db.commit()
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO agent_summaries VALUES (?,?)', (conversation, json.dumps(value, ensure_ascii=False)))
 
     def conversations(self):
         return [r[0] for r in self.db.execute('SELECT id FROM agent_conversations')]
