@@ -351,13 +351,13 @@ def delivered_text(route, progress, messages):
         linked=[rows[i] for i in p.get('call_ids',[]) if i in rows]
         successful=[(c,r) for c,r in linked if r.get('status')=='ok'
                     and not TOOLS[c['name']].changes_state and evidence_matches(goal,c['name'],route)]
-        if episode_description_required(route,goal) and not description_items(messages,p.get('call_ids',[])):
-            if any(c['name']=='read_episode_description' for c,r in linked) or any(not r.get('items') for c,r in successful):
-                p.update(status='unavailable',reason='未取得目标分集说明',reviewed_calls=list(p.get('call_ids',[])))
-            continue
         if information_evidence_required(goal,route) and not successful:
             if linked:
                 p.update(status='unavailable',reason='查询未取得可用结果',reviewed_calls=list(p.get('call_ids',[])))
+            continue
+        if episode_description_required(route,goal) and not description_items(messages,p.get('call_ids',[])):
+            if any(c['name']=='read_episode_description' for c,r in linked) or any(not r.get('items') for c,r in successful):
+                p.update(status='unavailable',reason='未取得目标分集说明',reviewed_calls=list(p.get('call_ids',[])))
             continue
         p.update(status='satisfied',proof_calls=[c['id'] for c,r in successful],
                  reviewed_calls=list(p.get('call_ids',[])),delivery='text')
