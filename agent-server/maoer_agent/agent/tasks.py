@@ -4,6 +4,7 @@ import logging
 import time
 import sqlite3
 import uuid
+from contextlib import nullcontext
 from langgraph.types import Command
 from langsmith import tracing_context
 from maoer_agent.contracts.errors import ModelFailure
@@ -31,14 +32,26 @@ class AgentTasks:
 
     def launch(self, run_id, value):
         if run_id in self.jobs: raise TaskConflict('task_busy')
-        self.jobs[run_id] = asyncio.create_task(self.drive(run_id, value))
+        job = asyncio.create_task(self.drive(run_id, value))
+        self.jobs[run_id] = job
+        job.add_done_callback(lambda finished: self._release_job(run_id, finished))
+
+    def _release_job(self, run_id, job):
+        if self.jobs.get(run_id) is job:
+            self.jobs.pop(run_id)
 
     def advance_batch(self, run_id, calls):
         return self.dispatcher.advance_batch(run_id, calls)
 
     async def drive(self, run_id, value):
         try:
-            with self.telemetry.segment(self.get_run(run_id), 'run.advance'):
+            try:
+                observed = self.get_run(run_id)
+            except Exception as exc:
+                logging.getLogger('maoer.agent').warning('agent_run=%s advance_observation_failed type=%s',
+                    run_id, type(exc).__name__)
+                observed = None
+            with self.telemetry.segment(observed, 'run.advance') if observed is not None else nullcontext():
                 snapshot = None
                 try:
                     # Keep conversation data local even if the shell has tracing env vars.
@@ -75,7 +88,7 @@ class AgentTasks:
                         logging.getLogger('maoer.agent').warning('agent_run=%s state_observation_failed type=%s',
                             run_id, type(exc).__name__)
         finally:
-            self.jobs.pop(run_id, None)
+            self._release_job(run_id, asyncio.current_task())
 
     def create_conversation(self):
         conversation = str(uuid.uuid4())
