@@ -76,20 +76,26 @@ internal class AgentConversationController(private val storage: AgentStorage, pr
     fun send(question: String) {
         if (!mutable.value.ready || !mutable.value.connected || question.isBlank() || question.length > 2000) return
         val old = mutable.value.history
-        if (old.deletePending || old.cancelPending != null || old.turns.lastOrNull()?.let { it.run?.terminal != true } == true) return
+        if (old.deletePending || old.cancelPending != null || old.turns.lastOrNull()?.pending == true) return
+        val turn = AgentTurn(agentId(), question.trim(), personalizedSearch = mutable.value.personalizedSearch)
         work {
-            val turn = AgentTurn(agentId(), question.trim())
             save(old.copy(turns = (old.turns + turn).takeLast(30)))
             follow(createRun(turn))
         }
     }
     private suspend fun createRun(turn: AgentTurn): AgentRun {
+        val personalizedSearch = turn.personalizedSearch ?: run {
+            save(mutable.value.history.copy(turns = mutable.value.history.turns.map {
+                if (it.id == turn.id) it.copy(localError = "request_parameters_missing") else it
+            }))
+            throw AppFailure("request_parameters_missing")
+        }
         if (mutable.value.history.conversationId.isEmpty()) {
             val id = api.createConversation()
             save(mutable.value.history.copy(conversationId = id))
         }
         return try {
-            api.create(AgentNewRun(turn.id, mutable.value.history.conversationId, turn.question, mutable.value.personalizedSearch))
+            api.create(AgentNewRun(turn.id, mutable.value.history.conversationId, turn.question, personalizedSearch))
         } catch (e: AgentApiException) {
             if (e.code == "conversation_not_found") {
                 update(AgentRun(turn.id, mutable.value.history.conversationId, "failed", error = e.code))
@@ -118,6 +124,7 @@ internal class AgentConversationController(private val storage: AgentStorage, pr
             save(mutable.value.history.copy(cancelPending = null)); return@work
         }
         val turn = h.turns.lastOrNull() ?: return@work
+        if (turn.localError.isNotEmpty()) return@work
         val run = try { api.get(turn.id) } catch (e: AgentApiException) {
             if (e.status != 404) throw e
             createRun(turn)
@@ -142,7 +149,7 @@ internal class AgentConversationController(private val storage: AgentStorage, pr
     }
     fun newConversation() {
         if (!mutable.value.ready || mutable.value.working || mutable.value.history.cancelPending != null || mutable.value.history.deletePending) return
-        if (mutable.value.history.turns.lastOrNull()?.let { it.run?.terminal != true } == true) return
+        if (mutable.value.history.turns.lastOrNull()?.pending == true) return
         work {
             val old = mutable.value.history
             if (old.conversationId.isNotEmpty()) {

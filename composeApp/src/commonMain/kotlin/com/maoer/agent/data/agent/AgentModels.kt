@@ -74,13 +74,18 @@ fun AgentConnection.validationError(): String? {
 ) { val terminal get() = status in listOf("completed", "cancelled", "failed") }
 
 @Serializable data class AgentSourceText(val text: String = "", val complete: Boolean = false, val source_url: String = "")
-@Serializable data class AgentTurn(val id: String, val question: String, val run: AgentRun? = null)
+@Serializable data class AgentTurn(
+    val id: String, val question: String, val run: AgentRun? = null,
+    // Null means the saved record has no evidence of the original request setting.
+    val personalizedSearch: Boolean? = null,
+    val localError: String = "",
+) { val pending get() = localError.isEmpty() && run?.terminal != true }
 @Serializable data class AgentHistory(val conversationId: String = "", val turns: List<AgentTurn> = emptyList(), val cancelPending: String? = null, val deletePending: Boolean = false,
                                      val starterQuestions: List<String> = emptyList())
 
 fun AgentHistory.requireRecoverableConnection(remote: AgentRun?) {
     val turn = turns.lastOrNull()
-    val pending = deletePending || cancelPending != null || turn?.let { it.run?.terminal != true } == true
+    val pending = deletePending || cancelPending != null || turn?.pending == true
     if (!pending) return
     if (remote != null && (remote.id != (cancelPending ?: turn?.id) || remote.conversation_id != conversationId))
         throw AppFailure("connection_identity_mismatch")

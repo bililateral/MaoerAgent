@@ -13,11 +13,14 @@ internal data class AgentScreenPresentation(val pending: Boolean, val statusText
 
 /** Maps application state to presentation; execution admission stays in the controller. */
 internal fun agentScreenPresentation(state: AgentUiState): AgentScreenPresentation {
-    val last = state.history.turns.lastOrNull()?.run
-    val pending = state.history.deletePending || state.history.turns.lastOrNull()?.let { it.run?.terminal != true } == true || state.history.cancelPending != null
+    val turn = state.history.turns.lastOrNull()
+    val last = turn?.run
+    val localError = turn?.localError.orEmpty()
+    val pending = state.history.deletePending || turn?.pending == true || state.history.cancelPending != null
     val text = when {
         state.history.deletePending -> if (state.working) "正在删除旧对话…" else "旧对话删除待确认"
         state.history.cancelPending != null -> "停止请求待同步"
+        localError.isNotEmpty() -> agentError(localError)
         last?.status == "retry_wait" -> "${agentError(last.error)}，等待 ${last.retry_after} 秒后重试"
         last?.status == "summarizing" -> "正在整理较早对话…"
         last?.status == "awaiting_tools" -> agentWorkLabel(last)
@@ -30,6 +33,7 @@ internal fun agentScreenPresentation(state: AgentUiState): AgentScreenPresentati
     val action = when {
         state.history.deletePending -> if (state.working) AgentAction.None else AgentAction.Delete
         state.working -> AgentAction.Stop
+        localError.isNotEmpty() -> AgentAction.None
         pending || (last?.status == "failed" && last.error !in setOf(
             "tool_round_limit", "model_attempt_budget_exhausted", "context_budget_exhausted", "conversation_not_found")) ->
             if (last?.status == "failed") AgentAction.Retry else AgentAction.Recover

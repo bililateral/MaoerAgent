@@ -162,6 +162,9 @@ object AgentScreen : Screen {
                         if (turn.id == lastTurnId) replyHeight = it.height
                     }) {
                         val run = turn.run
+                        if (turn.localError.isNotEmpty()) {
+                            Text(agentError(turn.localError), color = Color(0xFF756D65))
+                        }
                         var selectedSource by remember(turn.id) { mutableStateOf<Int?>(null) }
                         if (run != null) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

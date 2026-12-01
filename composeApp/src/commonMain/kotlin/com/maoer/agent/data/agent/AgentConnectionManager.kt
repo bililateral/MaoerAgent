@@ -14,7 +14,7 @@ internal class AgentConnectionManager(private val storage: AgentStorage, private
         require(value.token.length >= 32 && value.token.all { it.code in 33..126 })
         val normalized = value.copy(url = url)
         val turn = history.turns.lastOrNull()
-        val pending = history.deletePending || history.cancelPending != null || turn?.let { it.run?.terminal != true } == true
+        val pending = history.deletePending || history.cancelPending != null || turn?.pending == true
         val remote = api.checkConnection(normalized, if (pending) history.cancelPending ?: turn?.id ?: agentId() else agentId())
         history.requireRecoverableConnection(remote)
         try { storage.saveConnection(normalized) }

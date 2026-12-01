@@ -88,6 +88,7 @@
   "local_agent_read_failed": "手机无法读取助手记录，请检查本地存储。",
   "local_agent_write_failed": "手机无法保存助手记录或操作结果，请检查剩余空间和存储状态。",
   "local_agent_record_invalid": "手机助手记录格式损坏或版本不兼容，请反馈排查。",
+  "request_parameters_missing": "原请求的个性化搜索设置未保存，且服务端未找到该任务；不支持恢复，请重新提问。",
   "local_credentials_failed": "手机无法解密或读取连接配置，请检查设备安全存储并重新配置连接。",
   "local_operation_failed": "手机处理助手任务时发生内部错误，具体原因未确认，请反馈排查。",
   "ssh_dns_failed": "无法解析SSH服务器地址，请核对域名和手机网络。",
