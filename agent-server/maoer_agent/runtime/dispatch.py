@@ -24,7 +24,10 @@ class ToolDispatcher:
         commits separately, so a restart can reconstruct the cursor without
         asking the phone to execute a completed operation again.
         """
-        run = self.get_run(run_id)
+        return self._advance_batch(self.get_run(run_id), calls).resume
+
+    def _advance_batch(self, run, calls):
+        """Commit receipts and the resulting cursor together in one snapshot."""
         by_id = {r['call_id']: r for r in run['results']}
         run['batch'] = calls
         ledger = {c['id']: c for c in run.get('tool_ledger', [])}
@@ -41,11 +44,9 @@ class ToolDispatcher:
                 continue
             run.update(status='awaiting_tools', calls=[call], text='', retry_after=0,
                        batch_completed=index, batch_total=len(calls))
-            self.store.put(run)
-            return None
+            return Submission(self.store.put(run))
         run.update(status='generating', calls=[], batch_completed=len(calls), batch_total=len(calls))
-        self.store.put(run)
-        return [by_id[c['id']] for c in calls]
+        return Submission(self.store.put(run), [by_id[c['id']] for c in calls])
 
 
     def claim(self, run_id, call_id):
@@ -93,6 +94,4 @@ class ToolDispatcher:
         run['results'].append({'call_id': key, 'result': checked})
         if run['calls'][0]['name'] not in READ_ONLY and checked.get('status') != 'ok':
             run['control_blocked'] = True
-        self.store.put(run)
-        completed = self.advance_batch(run_id, run.get('batch', run['calls']))
-        return Submission(self.get_run(run_id), completed)
+        return self._advance_batch(run, run.get('batch', run['calls']))
