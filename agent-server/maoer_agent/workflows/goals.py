@@ -216,8 +216,8 @@ def quotation_pending(route, progress):
         and progress.get(g['id'],{}).get('status') not in TERMINAL for g in plan)
 
 
-def close_failed_quote(route, progress, messages):
-    """No readable quote or remaining body step: retain the actual read failure."""
+def close_quote_outcomes(route, progress, messages):
+    """No readable quote or remaining step: close from actual receipt facts."""
     result=deepcopy(progress)
     rows={c['id']:(c,r) for c,r in observations(last_turn(messages))}
     for goal in goals(route):
@@ -227,7 +227,18 @@ def close_failed_quote(route, progress, messages):
         failures=[rows[i] for i in p.get('call_ids',[]) if i in rows
             and rows[i][0]['name'] in {'read_web_page','read_episode_description','get_podcast_details'}
             and rows[i][1].get('status') in {'error','unknown'}]
-        if not failures:continue
+        if not failures:
+            empty=[rows[i] for i in p.get('call_ids',[]) if i in rows
+                and evidence_matches(goal,rows[i][0]['name'],route)
+                and rows[i][1].get('status')=='ok' and rows[i][1].get('items')==[]
+                and not rows[i][1].get('has_more')]
+            if empty:
+                call,receipt=empty[-1]
+                p.update(status='unavailable',reason='本次查询没有找到可引用的原文',
+                    query_empty={'call_id':call['id'],'tool':call['name'],
+                                 'query':call['arguments'].get('query','')},
+                    proof_calls=[call['id']],reviewed_calls=list(p.get('call_ids',[])))
+            continue
         call,receipt=failures[-1]
         failure={'call_id':call['id'],'tool':call['name'],'status':receipt['status'],
                  'code':receipt.get('code') or receipt.get('reason') or 'tool_result_unverified'}
@@ -241,12 +252,25 @@ def query_failures(route,progress):
             for g in goals(route) if progress.get(g['id'],{}).get('query_failure')]
 
 
+def query_outcomes(route,progress):
+    outcomes=query_failures(route,progress)
+    if route.get('page_lookup',{}).get('target_kind')!='evidence_quote':return outcomes
+    for goal in goals(route):
+        p=progress.get(goal['id'],{})
+        if (information_evidence_required(goal,route) and p.get('status') in TERMINAL-{'satisfied'}
+                and not p.get('query_failure') and p.get('reason')):
+            outcomes.append({'goal_id':goal['id'],'request':goal['request'],
+                'status':p['status'],'reason':p['reason'],
+                **({'empty':p['query_empty']} if p.get('query_empty') else {})})
+    return outcomes
+
+
 def answer_route(route,progress):
-    failures=query_failures(route,progress)
+    failures=query_outcomes(route,progress)
     if not failures:return route
     closed={f['goal_id'] for f in failures}
     return {**route,'task_plan':{**route.get('task_plan',{}),'goals':[g for g in goals(route) if g['id'] not in closed]},
-            'query_failures':failures}
+            'query_outcomes':failures}
 
 
 def failure_step(route,progress,messages):

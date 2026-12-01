@@ -299,11 +299,13 @@ class AgentGraph:
     def failure_reply(self,state):
         return self.saved_reply(state,self.execution_reply(state))
 
-    def save_query_failures(self, state, progress):
-        # Failed goals own deterministic receipt text; other goal replies stay intact.
-        for failure in task_goals.query_failures(state.get('route',{}),progress):
-            text=self.query_renderer({'kind':'query_failures','failures':[failure]})
-            self.save_reply(state,text,[failure['goal_id']])
+    def save_query_outcomes(self, state, progress):
+        # Terminal facts own their goal's text; independent replies stay intact.
+        parts=dict(self.get_run(state['run_id']).get('reply_parts',{}))
+        updated=dict(parts)
+        for outcome in task_goals.query_outcomes(state.get('route',{}),progress):
+            updated[outcome['goal_id']]=self.query_renderer({'kind':'query_outcome','outcome':outcome})
+        if updated!=parts:self.store.update(state['run_id'],reply_parts=updated)
 
     def save_reply(self, state, text, identities):
         if not text or not identities:return
@@ -406,13 +408,13 @@ class AgentGraph:
         plan=task_goals.goals(state.get('route',{}))
         if (not view['next_step'] and task_goals.quotation_pending(state.get('route',{}),progress)
                 and not self.answer_input(state,[],True).sources):
-            closed=task_goals.close_failed_quote(state.get('route',{}),progress,state['messages'])
+            closed=task_goals.close_quote_outcomes(state.get('route',{}),progress,state['messages'])
             if closed!=progress:
                 progress=task_goals.reconcile(state.get('route',{}),closed,run.get('goal_bindings',{}),
                     state['messages'],run.get('control_blocked',False))
                 self.store.update(run_id,goal_progress=progress)
-        self.save_query_failures(state,progress)
-        closed_delivery=(bool(task_goals.query_failures(state.get('route',{}),progress))
+        self.save_query_outcomes(state,progress)
+        closed_delivery=(bool(task_goals.query_outcomes(state.get('route',{}),progress))
                          and task_goals.complete(state.get('route',{}),progress))
         quote_pending=task_goals.quotation_pending(state.get('route',{}),progress)
         quote_selected=(quote_pending

@@ -42,6 +42,17 @@ def selection_reply(step):
 
 
 def query_reply(step):
+    if step['kind']=='query_outcome':
+        outcome=step['outcome']
+        if outcome.get('code'):
+            return query_reply({'kind':'query_failures','failures':[outcome]})
+        if outcome['status']=='waiting_user':
+            return query_reply({'kind':'selection_clarification','receipts':[]})
+        prefix='关于“'+_text(outcome['request'])+'”：'
+        if outcome.get('empty'):
+            scope='查询“'+_text(outcome['empty']['query'])+'”' if outcome['empty'].get('query') else '读取'
+            return prefix+'本次'+scope+'返回空结果，没有找到可引用的原文。'
+        return prefix+_text(outcome['reason'])+'；本轮无法提供原文。'
     if step['kind']=='query_failures':
         rows=['关于“'+_text(f['request'])+'”：'+({'error':'查询失败，本轮无法确认。','unavailable':'查证不可用，本轮无法确认。'}.get(f['status'],'查询结果无法确认。'))
               +error_message(f['code']) for f in step['failures']]
