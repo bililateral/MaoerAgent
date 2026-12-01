@@ -25,6 +25,7 @@ class State(TypedDict):
     route_rechecked: bool
     identity_repairs: int
     continue_model: bool
+    delivery_correction: dict
 
 
 

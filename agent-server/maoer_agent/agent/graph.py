@@ -364,6 +364,20 @@ class AgentGraph:
         return {'result':result,'next_step':next_step}
 
 
+    def delivery_correction(self, state, kind, decision, feedback):
+        """Correct one unfulfilled business decision until actual observations change."""
+        run=self.get_run(state['run_id'])
+        boundary={'kind':kind,'decision':decision,
+            'goals':{key:value.get('status') for key,value in run.get('goal_progress',{}).items()},
+            'receipts':[row['call_id'] for row in receipt_evidence(last_turn(state['messages']))]}
+        self.store.update(state['run_id'],text=self.failure_reply(state))
+        if state.get('delivery_correction')==boundary:
+            raise ModelFailure('invalid_agent_response',details={'origin':'runtime',
+                'reason':'required_step_not_executed','unfulfilled':{'kind':kind,'decision':decision}})
+        return {'messages':state['messages']+[{'role':'system','content':feedback}],
+            'rounds':state['rounds']+1,'calls':[],'research_plan':[],'deferred_results':[],
+            'continue_model':True,'final_only':False,'delivery_correction':boundary}
+
     async def model_node(self, state):
         if state['rounds'] >= MAX_MODEL_ROUNDS:
             raise ModelFailure('tool_round_limit')
@@ -383,7 +397,8 @@ class AgentGraph:
         state={**state,'business_context':view}
         direct=view['result']
         plan=task_goals.goals(state.get('route',{}))
-        quote_selected=(state.get('route',{}).get('page_lookup',{}).get('target_kind')=='evidence_quote'
+        quote_pending=task_goals.quotation_pending(state.get('route',{}),progress)
+        quote_selected=(quote_pending
                         and not view['next_step'] and bool(self.answer_input(state,[],True).sources))
         planned=task_goals.planned_control(state.get('route',{}),progress,names) if not final_only else None
         if planned:
@@ -419,22 +434,25 @@ class AgentGraph:
                     native=next(c for c in message['tool_calls'] if c['id']==call['id'])
                     native['function']['arguments']=json.dumps(call['arguments'],ensure_ascii=False)
         if not calls and view['next_step'] and not final_only:
-            self.store.update(run_id,text=self.failure_reply(state))
-            feedback={'role':'system','content':'当前目标还有未执行的必要步骤：'+
+            feedback=('当前目标还有未执行的必要步骤：'+
                 json.dumps(view['next_step'],ensure_ascii=False)+
-                '。通过工具调用完成该步骤，收到实际结果后再回答；此消息没有执行工具。'}
-            return {'messages':state['messages']+[feedback],'rounds':state['rounds']+1,
-                    'calls':[],'research_plan':[],'deferred_results':[],
-                    'continue_model':True,'final_only':final_only}
+                '。通过工具调用完成该步骤，收到实际结果后再回答；此消息没有执行工具。')
+            return self.delivery_correction(state,'required_tool',view['next_step'],feedback)
+        if not calls and quote_pending and not quote_selected and not self.answer_input(state,[],True).sources:
+            closed=task_goals.close_failed_quote(state.get('route',{}),progress,state['messages'])
+            if closed!=progress:
+                current=self.get_run(run_id)
+                progress=task_goals.reconcile(state.get('route',{}),closed,current.get('goal_bindings',{}),
+                    state['messages'],current.get('control_blocked',False))
+                self.store.update(run_id,goal_progress=progress)
+                quote_pending=task_goals.quotation_pending(state.get('route',{}),progress)
         if (not calls and not quote_selected and not final_only
-                and state.get('route',{}).get('page_lookup',{}).get('target_kind')=='evidence_quote'):
-            return {'messages':state['messages']+[{'role':'system','content':
-                '用户请求原文，当前尚未读取可引用的目标正文。根据用户指定对象选择正文或简介读取工具，取得实际原文后回答。'}],
-                'rounds':state['rounds']+1,'calls':[],'research_plan':[],'deferred_results':[],
-                'continue_model':True,'final_only':final_only}
+                and quote_pending):
+            return self.delivery_correction(state,'quote_body',state.get('route',{}).get('page_lookup',{}),
+                '用户请求原文，当前尚未读取可引用的目标正文。根据用户指定对象选择正文或简介读取工具，取得实际原文后回答。')
         sources = self.answer_input(state,[],True).sources
         if (not calls and not quote_selected
-                and state.get('route',{}).get('page_lookup',{}).get('target_kind')=='evidence_quote'
+                and quote_pending
                 and sources):
             message=await self.quote_reply(state,available)
             calls=validated_calls(message)
@@ -460,12 +478,9 @@ class AgentGraph:
                      and task_goals.information_evidence_required(g,state.get('route',{}))
                      and updated.get(g['id'],{}).get('status') not in task_goals.TERMINAL]
             if pending and not final_only:
-                self.store.update(run_id,text=self.failure_reply(state))
-                return {'messages':state['messages']+[{'role':'system','content':
+                return self.delivery_correction(state,'pending_queries',pending,
                     '以下查询尚未取得回答所需的真实工具结果：'+json.dumps(pending,ensure_ascii=False)+
-                    '。继续选择并调用工具，收到实际结果后再回答。'}],
-                    'rounds':state['rounds']+1,'calls':[],'research_plan':[],'deferred_results':[],
-                    'continue_model':True,'final_only':final_only}
+                    '。继续选择并调用工具，收到实际结果后再回答。')
             self.store.update(run_id,goal_progress=updated)
             self.store.update(run_id,reported_controls=[r['call_id'] for r in receipt_evidence(last_turn(state['messages']))
                 if r['tool'] in TOOLS and TOOLS[r['tool']].changes_state])

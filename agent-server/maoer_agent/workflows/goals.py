@@ -185,7 +185,8 @@ def close_failed_queries(route,progress,messages,names,sources):
     citable={s['number'] for s in sources if s.get('kind')!='web' or s.get('document_id') or web_delivery(route)=='results'}
     for goal in goals(route):
         p=result[goal['id']]
-        if (goal['kind'] not in QUERY_KINDS-{'conversation_query'} or p.get('status') in TERMINAL
+        if (goal['kind'] not in QUERY_KINDS-{'conversation_query'} or not information_evidence_required(goal,route)
+                or p.get('status') in TERMINAL
                 or not ready(goal,result) or any(evidence_matches(goal,n,route) for n in names)):continue
         linked=[(c,r) for c,r in rows if c['id'] in p.get('call_ids',[]) and evidence_matches(goal,c['name'],route)]
         failures=[(c,r) for c,r in linked if r.get('status') in {'error','unknown'}]
@@ -205,6 +206,33 @@ def close_failed_queries(route,progress,messages,names,sources):
                  'code':receipt.get('code') or receipt.get('reason') or 'tool_result_unverified'}
         p.update(status='unavailable',query_failure=failure,reason=failure['code'],proof_calls=[call['id']],
                  reviewed_calls=list(p.get('call_ids',[])))
+    return result
+
+
+def quotation_pending(route, progress):
+    if route.get('page_lookup', {}).get('target_kind') != 'evidence_quote':return False
+    plan=goals(route)
+    return not plan or any(ready(g,progress) and information_evidence_required(g,route)
+        and progress.get(g['id'],{}).get('status') not in TERMINAL for g in plan)
+
+
+def close_failed_quote(route, progress, messages):
+    """No readable quote or remaining body step: retain the actual read failure."""
+    result=deepcopy(progress)
+    rows={c['id']:(c,r) for c,r in observations(last_turn(messages))}
+    for goal in goals(route):
+        p=result[goal['id']]
+        if (not ready(goal,progress) or not information_evidence_required(goal,route)
+                or p.get('status') in TERMINAL):continue
+        failures=[rows[i] for i in p.get('call_ids',[]) if i in rows
+            and rows[i][0]['name'] in {'read_web_page','read_episode_description','get_podcast_details'}
+            and rows[i][1].get('status') in {'error','unknown'}]
+        if not failures:continue
+        call,receipt=failures[-1]
+        failure={'call_id':call['id'],'tool':call['name'],'status':receipt['status'],
+                 'code':receipt.get('code') or receipt.get('reason') or 'tool_result_unverified'}
+        p.update(status='unavailable',query_failure=failure,reason=failure['code'],
+                 proof_calls=[call['id']],reviewed_calls=list(p.get('call_ids',[])))
     return result
 
 
