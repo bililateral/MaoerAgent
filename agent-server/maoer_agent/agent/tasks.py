@@ -37,38 +37,45 @@ class AgentTasks:
         return self.dispatcher.advance_batch(run_id, calls)
 
     async def drive(self, run_id, value):
-        with self.telemetry.segment(self.get_run(run_id), 'run.advance'):
-            try:
-                # Keep conversation data local even if the shell has tracing env vars.
-                while True:
-                    with tracing_context(enabled=False):
-                        result = await self.graph.ainvoke(value, {'configurable': {'thread_id': run_id}, 'recursion_limit': GRAPH_RECURSION_LIMIT}, durability='sync')
-                    if result.get('__interrupt__'):
-                        results = self.advance_batch(run_id, result['calls'])
-                        if results is None:
+        try:
+            with self.telemetry.segment(self.get_run(run_id), 'run.advance'):
+                snapshot = None
+                try:
+                    # Keep conversation data local even if the shell has tracing env vars.
+                    while True:
+                        with tracing_context(enabled=False):
+                            result = await self.graph.ainvoke(value, {'configurable': {'thread_id': run_id}, 'recursion_limit': GRAPH_RECURSION_LIMIT}, durability='sync')
+                        if result.get('__interrupt__'):
+                            results = self.advance_batch(run_id, result['calls'])
+                            if results is None:
+                                break
+                            value = Command(resume=results)
+                        else:
+                            snapshot = self.store.update(run_id, status='completed', calls=[], text=result['messages'][-1].get('content') or '',
+                                              history=last_turn(result['messages']), outcome=outcome_facts(last_turn(result['messages'])), memory=result.get('memory', {}), error='', error_detail={}, phase='', retry_after=0)
                             break
-                        value = Command(resume=results)
-                    else:
-                        self.store.update(run_id, status='completed', calls=[], text=result['messages'][-1].get('content') or '',
-                                          history=last_turn(result['messages']), outcome=outcome_facts(last_turn(result['messages'])), memory=result.get('memory', {}), error='', error_detail={}, phase='', retry_after=0)
-                        break
-            except asyncio.CancelledError:
-                # Explicit cancellation and service shutdown choose their status outside this task.
-                raise
-            except ModelFailure as exc:
-                logging.getLogger('maoer.agent').warning('agent_run=%s phase=%s code=%s details=%s',
-                    run_id, self.get_run(run_id).get('phase', 'unknown'), exc.code, exc.details)
-                self.store.update(run_id, status='failed', calls=[], error=exc.code, error_detail=exc.details, retry_after=exc.delay)
-            except Exception as exc:
-                details = {'origin': 'storage' if isinstance(exc, sqlite3.Error) else 'runtime',
-                           'failure_type': type(exc).__name__}
-                logging.getLogger('maoer.agent').warning('agent_run=%s failure=%s', run_id, failure_location(exc))
-                self.store.update(run_id, status='failed', calls=[],
-                                  error='server_storage_error' if isinstance(exc, sqlite3.Error) else 'invalid_agent_response', error_detail=details)
-            finally:
-                run = self.get_run(run_id)
-                self.telemetry.event(run, 'run.state', output=self.telemetry.snapshot(run))
-                self.jobs.pop(run_id, None)
+                except asyncio.CancelledError:
+                    # Explicit cancellation and service shutdown choose their status outside this task.
+                    raise
+                except ModelFailure as exc:
+                    snapshot = self.store.update(run_id, status='failed', calls=[], error=exc.code, error_detail=exc.details, retry_after=exc.delay)
+                    logging.getLogger('maoer.agent').warning('agent_run=%s phase=%s code=%s details=%s',
+                        run_id, snapshot.get('phase', 'unknown'), exc.code, exc.details)
+                except Exception as exc:
+                    details = {'origin': 'storage' if isinstance(exc, sqlite3.Error) else 'runtime',
+                               'failure_type': type(exc).__name__}
+                    logging.getLogger('maoer.agent').warning('agent_run=%s failure=%s', run_id, failure_location(exc))
+                    snapshot = self.store.update(run_id, status='failed', calls=[],
+                                      error='server_storage_error' if isinstance(exc, sqlite3.Error) else 'invalid_agent_response', error_detail=details)
+                finally:
+                    try:
+                        run = snapshot if snapshot is not None else self.get_run(run_id)
+                        self.telemetry.event(run, 'run.state', output=self.telemetry.snapshot(run))
+                    except Exception as exc:
+                        logging.getLogger('maoer.agent').warning('agent_run=%s state_observation_failed type=%s',
+                            run_id, type(exc).__name__)
+        finally:
+            self.jobs.pop(run_id, None)
 
     def create_conversation(self):
         conversation = str(uuid.uuid4())
