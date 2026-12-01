@@ -62,6 +62,11 @@ def query_reply(step):
     if step['kind']=='literal_titles':
         return ('\n'.join(f"{n}. **{_text(item['title'])}**[{item['citation']}]" for n,item in enumerate(step['items'],1))
                 if step['items'] else '未找到符合字面条件的分集。')
+    if step['kind']=='duration_empty':
+        seconds=step['max_duration_seconds']
+        limit=f'{seconds//60}分钟' if seconds%60==0 else f'{seconds}秒'
+        return (f"本次在《{_text(step['podcast_title'])}》的RSS说明中，未检索到与"
+                f"“{_text(step['topic'])}”相关且整集时长不超过{limit}的分集。")
     if step['kind']=='duration_candidates':
         rows=[]
         for n,item in enumerate(step['items'],1):

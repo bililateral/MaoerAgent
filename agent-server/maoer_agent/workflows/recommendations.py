@@ -18,7 +18,8 @@ def duration_candidates(route,messages):
               for i in r.get('items',[]) if i.get('kind')=='podcast' and i.get('title')==criteria['podcast_title']}
     if len(podcasts)!=1:return None
     podcast=next(iter(podcasts));matches=[]
-    for call,result in goal_observations(last_turn(messages)):
+    rows=goal_observations(last_turn(messages))
+    for call,result in rows:
         args=call['arguments']
         if (call['name']=='search_rss' and result.get('status')=='ok' and result.get('relevance_available')
                 and args.get('podcast_id')==podcast and args.get('query')==criteria['topic']
@@ -32,7 +33,23 @@ def duration_candidates(route,messages):
             if (item.get('kind')!='episode' or item.get('podcast_id')!=podcast or not item.get('citation')
                     or not item.get('evidence') or not 0<duration<=criteria['max_duration_seconds']):return None
             items[item['id']]=item
-    if not items:return None
+    if not items:
+        call,result=matches[-1]
+        args=call['arguments']
+        delivery=plan[0].get('delivery',{})
+        latest_search=next((c for c,r in reversed(rows) if c['name']=='search_rss'),None)
+        if (latest_search['id']!=call['id'] or result.get('has_more') is not False
+                or result.get('failures') or not result.get('coverage_total')
+                or result.get('coverage_available')!=result['coverage_total']
+                or args.get('offset',0)!=0 or args.get('mode','semantic')!='semantic'
+                or args.get('required_terms') or args.get('excluded_terms')
+                or delivery.get('exact_text') or delivery.get('sentence_count') or delivery.get('titles_only')
+                or any(r.get('status')=='ok' and any(i.get('kind')=='episode' for i in r.get('items',[]))
+                       for c,r in rows)):
+            return None
+        return {'kind':'duration_empty','goal_id':plan[0]['id'],'proof_calls':[call['id']],
+                'podcast_title':criteria['podcast_title'],'topic':criteria['topic'],
+                'max_duration_seconds':criteria['max_duration_seconds']}
     return {'kind':'duration_candidates','items':list(items.values()),'goal_id':plan[0]['id'],
             'proof_calls':[c['id'] for c,_ in matches],'max_duration_seconds':criteria['max_duration_seconds']}
 
