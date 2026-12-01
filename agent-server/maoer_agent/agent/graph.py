@@ -298,6 +298,12 @@ class AgentGraph:
     def failure_reply(self,state):
         return self.saved_reply(state,self.execution_reply(state))
 
+    def save_query_failures(self, state, progress):
+        # Failed goals own deterministic receipt text; other goal replies stay intact.
+        for failure in task_goals.query_failures(state.get('route',{}),progress):
+            text=self.query_renderer({'kind':'query_failures','failures':[failure]})
+            self.save_reply(state,text,[failure['goal_id']])
+
     def save_reply(self, state, text, identities):
         if not text or not identities:return
         parts=dict(self.get_run(state['run_id']).get('reply_parts',{}))
@@ -397,11 +403,24 @@ class AgentGraph:
         state={**state,'business_context':view}
         direct=view['result']
         plan=task_goals.goals(state.get('route',{}))
+        if (not view['next_step'] and task_goals.quotation_pending(state.get('route',{}),progress)
+                and not self.answer_input(state,[],True).sources):
+            closed=task_goals.close_failed_quote(state.get('route',{}),progress,state['messages'])
+            if closed!=progress:
+                progress=task_goals.reconcile(state.get('route',{}),closed,run.get('goal_bindings',{}),
+                    state['messages'],run.get('control_blocked',False))
+                self.store.update(run_id,goal_progress=progress)
+        self.save_query_failures(state,progress)
+        closed_delivery=(bool(task_goals.query_failures(state.get('route',{}),progress))
+                         and task_goals.complete(state.get('route',{}),progress))
         quote_pending=task_goals.quotation_pending(state.get('route',{}),progress)
         quote_selected=(quote_pending
                         and not view['next_step'] and bool(self.answer_input(state,[],True).sources))
         planned=task_goals.planned_control(state.get('route',{}),progress,names) if not final_only else None
-        if planned:
+        if closed_delivery:
+            message={'role':'assistant','content':self.execution_reply(state)}
+            messages=state['messages']
+        elif planned:
             identity='plan_'+hashlib.sha256((run_id+':'+planned['goal_id']).encode()).hexdigest()[:32]
             message={'role':'assistant','content':None,'tool_calls':[{'id':identity,'type':'function',
                 'function':{'name':planned['name'],'arguments':json.dumps(planned['arguments'],ensure_ascii=False)}}]}
@@ -438,14 +457,6 @@ class AgentGraph:
                 json.dumps(view['next_step'],ensure_ascii=False)+
                 '。通过工具调用完成该步骤，收到实际结果后再回答；此消息没有执行工具。')
             return self.delivery_correction(state,'required_tool',view['next_step'],feedback)
-        if not calls and quote_pending and not quote_selected and not self.answer_input(state,[],True).sources:
-            closed=task_goals.close_failed_quote(state.get('route',{}),progress,state['messages'])
-            if closed!=progress:
-                current=self.get_run(run_id)
-                progress=task_goals.reconcile(state.get('route',{}),closed,current.get('goal_bindings',{}),
-                    state['messages'],current.get('control_blocked',False))
-                self.store.update(run_id,goal_progress=progress)
-                quote_pending=task_goals.quotation_pending(state.get('route',{}),progress)
         if (not calls and not quote_selected and not final_only
                 and quote_pending):
             return self.delivery_correction(state,'quote_body',state.get('route',{}).get('page_lookup',{}),

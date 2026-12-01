@@ -180,7 +180,7 @@ class ContextAssembler:
             messages.insert(1,{'role':'system','content':'本轮已读取的目标分集：'+json.dumps(episode,ensure_ascii=False)+
                 '。按此对象介绍；定位用的节目资料不作为分集正文引用。'})
         if request.route.get('query_failures'):
-            messages.insert(1,{'role':'system','content':'本轮已结束的失败查询，请在回答中说明实际失败：'+json.dumps(request.route['query_failures'],ensure_ascii=False)})
+            messages.insert(1,{'role':'system','content':'本轮失败查询已由运行时按回执生成正文，本次不再撰写这些目标：'+json.dumps(request.route['query_failures'],ensure_ascii=False)})
         messages = model_instructions(messages, turn_messages, request.model, request.final_only, request.route)
         if request.route.get('response_goals'):
             # Keep the current response scope beside the latest receipt batch,
@@ -249,7 +249,7 @@ class ContextAssembler:
         if request.route.get('goal_view'):
             messages.append({'role':'system','content':'用户目标与真实进度：'+json.dumps(request.route['goal_view'],ensure_ascii=False)})
         if request.route.get('query_failures'):
-            messages.append({'role':'system','content':'已按真实回执结束的失败查询，请在回答中说明实际失败：'+json.dumps(request.route['query_failures'],ensure_ascii=False)})
+            messages.append({'role':'system','content':'失败查询已由运行时按回执生成正文，本次只撰写其余目标：'+json.dumps(request.route['query_failures'],ensure_ascii=False)})
         episode=request.route.get('resolved_episode')
         if episode:
             messages.append({'role':'system','content':'本轮已通过真实正文读取定位的分集对象：'+json.dumps(episode,ensure_ascii=False)+
