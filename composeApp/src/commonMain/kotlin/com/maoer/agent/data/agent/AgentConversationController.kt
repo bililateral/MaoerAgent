@@ -84,11 +84,9 @@ internal class AgentConversationController(private val storage: AgentStorage, pr
         }
     }
     private suspend fun createRun(turn: AgentTurn): AgentRun {
+        if (turn.run != null) failMissingRun(turn, "run_not_found")
         val personalizedSearch = turn.personalizedSearch ?: run {
-            save(mutable.value.history.copy(turns = mutable.value.history.turns.map {
-                if (it.id == turn.id) it.copy(localError = "request_parameters_missing") else it
-            }))
-            throw AppFailure("request_parameters_missing")
+            failMissingRun(turn, "request_parameters_missing")
         }
         if (mutable.value.history.conversationId.isEmpty()) {
             val id = api.createConversation()
@@ -102,6 +100,12 @@ internal class AgentConversationController(private val storage: AgentStorage, pr
             }
             throw e
         }
+    }
+    private suspend fun failMissingRun(turn: AgentTurn, code: String): Nothing {
+        save(mutable.value.history.copy(turns = mutable.value.history.turns.map {
+            if (it.id == turn.id) it.copy(localError = code) else it
+        }, cancelPending = null))
+        throw AppFailure(code)
     }
     fun reconnect(retry: Boolean = false) = work {
         val h = mutable.value.history
@@ -118,15 +122,16 @@ internal class AgentConversationController(private val storage: AgentStorage, pr
                 }
             }
             catch (e: AgentApiException) {
-                if (e.status != 404) throw e
-                update(AgentRun(h.cancelPending, h.conversationId, "cancelled"))
+                if (e.status != 404 || e.code != "run_not_found") throw e
+                val turn = h.turns.lastOrNull { it.id == h.cancelPending } ?: throw e
+                failMissingRun(turn, "run_not_found")
             }
             save(mutable.value.history.copy(cancelPending = null)); return@work
         }
         val turn = h.turns.lastOrNull() ?: return@work
         if (turn.localError.isNotEmpty()) return@work
         val run = try { api.get(turn.id) } catch (e: AgentApiException) {
-            if (e.status != 404) throw e
+            if (e.status != 404 || e.code != "run_not_found") throw e
             createRun(turn)
         }
         follow(if (retry && run.status == "failed") api.retry(run.id) else run)
