@@ -59,6 +59,13 @@ class TaskGoal(BaseModel):
     delivery: GoalDelivery = Field(default_factory=GoalDelivery)
 
 
+class PlanContractError(ValueError):
+    """Concrete goal conflicts for the existing bounded intent correction."""
+    def __init__(self,message,issues):
+        super().__init__(message)
+        self.issues=issues
+
+
 class TaskPlan(BaseModel):
     model_config=ConfigDict(strict=True,extra='forbid')
     goals: list[TaskGoal]=Field(default_factory=list,max_length=36)
@@ -69,8 +76,16 @@ class TaskPlan(BaseModel):
             raise ValueError('Current user request needs a goal, including acknowledgement and its explicit delivery requirements')
         by_id={g['id']:g for g in value['goals']}
         if len(by_id)!=len(self.goals):raise ValueError('Duplicate goal identity')
-        if [g.action for g in self.goals if g.kind=='control']!=list(actions):
-            raise ValueError('Goals must preserve declared control actions, order and counts')
+        actual_actions=[g.action for g in self.goals if g.kind=='control']
+        kind_issues=[{'path':['task_plan','goals',index,'kind'],'goal_id':g.id,
+                      'actual':g.kind,'action':g.action,
+                      'expected':'control' if g.action in get_args(ControlAction) else 'unsupported'}
+                     for index,g in enumerate(self.goals) if g.action and
+                     g.kind!=('control' if g.action in get_args(ControlAction) else 'unsupported')]
+        if actual_actions!=list(actions):
+            raise PlanContractError('Goals must preserve declared control actions, order and counts',
+                [{'path':['task_plan','goals'],'expected_control_actions':list(actions),
+                  'actual_control_actions':actual_actions},*kind_issues])
         previous=None
         for goal in value['goals']:
             delivery=goal['delivery']
@@ -93,7 +108,7 @@ class TaskPlan(BaseModel):
                 if goal['action'] not in get_args(ControlAction):raise ValueError('Controls require a supported control action')
             elif goal['kind']=='unsupported':
                 if goal['action'] and goal['action'] not in get_args(UnsupportedAction):raise ValueError('Unsupported goals cannot carry executable controls')
-            elif goal['action']:raise ValueError('Queries cannot carry actions')
+            elif goal['action']:raise PlanContractError('Queries cannot carry actions',kind_issues)
             if goal['page_request'] is not None and goal['kind']!='catalog_query':
                 raise ValueError('Only a catalog query can request a catalog page')
             visit(goal['id'])

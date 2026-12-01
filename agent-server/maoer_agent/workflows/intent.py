@@ -3,6 +3,7 @@ import json
 from dataclasses import replace
 from pydantic import ValidationError
 from maoer_agent.contracts.errors import ModelFailure
+from maoer_agent.contracts.tasks import PlanContractError
 
 from maoer_agent.tools.definitions import scoped_tools, TOOLS
 from maoer_agent.workflows.goals import parameter_state
@@ -24,6 +25,7 @@ async def classify(model, settings, messages, catalog, disputed=(), *, correctio
     prompt = '''你是对话意图路由器，只返回JSON对象，先输出control_actions（字符串数组），再输出podcast、web、device、library（布尔值）、network_constraint（对象）、web_lookup（对象）、hint（字符串）、page_lookup（对象）、episode_criteria（对象）、response_needs（对象）、unsupported_request（对象）。
 同时输出对象task_plan={"goals":[{"id":"g1","kind":"general","request":"用户要完成的目标","depends_on":[],"require_success":false,"action":"","arguments":{},"query":"","as_of":"general","requested_results":0,"page_request":null,"target":null,"delivery":{"exact_text":"","sentence_count":0,"titles_only":null,"source_quote":""}}]}。goals至少保留一个用户目标，确认和普通聊天也有目标；每个独立目标一个goal。分集定位在goal.target中填写同page_lookup结构的对象关系，其他目标target=null，page_lookup为本轮目标选择关系。delivery按用户明确要求填写：exact_text为指定的逐字回复，sentence_count为句数、未限定为0，titles_only为标题要求、未限定为null；source_quote逐字摘录本轮格式要求，未指定文本或句数时可空。requested_results为用户明确要求交付的搜索链接数，未指定为0。catalog_query要求一页或指定数量的分集列表时page_request={"operation":"first/next/offset","reference":"已展示display引用或空","offset":0,"podcast_title":"节目名称或空","count":0}；count为用户明确要求的展示条数，未指定为0（整页）；first从首条开始，next从已展示列表结束处继续，offset为明确起始偏移；全部分集、统计、推荐和分集内容查询为null。
 control_contracts是实际控制工具参数契约，arguments使用对应字段；用户未明确的参数不猜。contract_correction非空时按同一用户要求纠正上次结构错误，不改变用户目标或以近似参数替换不支持的值。
+contract_correction中的contract_issues逐项指出目标路径、实际kind/action及应保留的控制动作；按具体冲突修正计划，不删除已声明动作。需要先查询身份的收藏目标仍为control，arguments只填写已明确的kind/favorite等参数，未知节目或分集ID不填写，留给后续身份查询。
 控制意图与参数完备性分别表示：用户肯定要求的动作在缺参时仍须保留，未知参数留空，后续查询或澄清；不得删除动作来满足计划契约。
 kind为control/device_query/public_query/catalog_query/library_query/conversation_query/general/unsupported。control逐个对应control_actions中的动作与次数，action填工具动作名，arguments填用户明确参数；unsupported的action可填unsupported_request中的操作名，不进入control_actions。查询目标不得混入控制命令或私人凭据。普通概念用general；回顾用户在本次对话说过的信息用conversation_query；外部事实/状态查证用public_query；目录名称/拼音查找用catalog_query。
 用户明确要求先后或结果依赖时，用depends_on填写前置goal的id；先暂停、查询、最后继续是三个目标依次相依，不能把暂停与继续合成同一目标。先后只表示先完成前项；明确“只有成功/找到后才”时require_success=true。独立或“顺便”目标没有依赖，不强造顺序。查询前后都读状态时分别建device_query目标并按实际顺序依赖。
@@ -169,6 +171,7 @@ hint只从提供的节目名/分类中选择一个与用户实际话题相关的
         reason=error.errors(include_url=False,include_context=False,include_input=False) if isinstance(error,ValidationError) else str(error) or type(error).__name__
         if correction is None:
             repair={'reason':reason,'previous_output':reply.get('content') or ''}
+            if isinstance(error,PlanContractError):repair['contract_issues']=error.issues
             if plan_failure:repair['fixed_route']={**data,'control_actions':controls}
             return await classify(model,settings,messages,catalog,disputed,
                 correction=repair,conversation=conversation)
